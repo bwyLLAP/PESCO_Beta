@@ -1,0 +1,60 @@
+name: Archive Flow Power forecast
+
+# Flow Power publishes only its latest week-ahead forecast, so keep each issue.
+# Runs daily at 21:00 UTC = 08:00 Sydney in summer (AEDT), 07:00 in winter (AEST).
+# Archives go to the separate flowpower-archive branch so the app is not redeployed.
+# No API key or secret is used; GITHUB_TOKEN is provided automatically per run.
+on:
+  schedule:
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/flowpower-archive.yml"
+      - "scripts/archive_flowpower.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flowpower-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install pandas==2.2.3 numpy==1.26.4 requests==2.32.3
+
+      - name: Check out archive branch
+        run: |
+          if git fetch --depth=1 origin flowpower-archive; then
+            git worktree add -B flowpower-archive archive origin/flowpower-archive
+          else
+            git worktree add --orphan -b flowpower-archive archive
+          fi
+
+      - name: Fetch current forecast
+        run: python scripts/archive_flowpower.py archive/flowpower NSW
+
+      - name: Commit new issue
+        working-directory: archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add flowpower
+          if git diff --cached --quiet; then
+            echo "No new Flow Power issue since the last run."
+            exit 0
+          fi
+          git commit -m "Archive Flow Power forecast $(date -u +%Y-%m-%d)"
+          git push origin flowpower-archive
