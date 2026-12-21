@@ -163,3 +163,99 @@ class FlowPowerForecastService:
                 forecast.frame.to_csv(path, index=False)
         except OSError:
             pass
+
+
+# --- Archived issues -------------------------------------------------------
+# Flow Power publishes only its latest forecast. A daily GitHub Actions job
+# (scripts/archive_flowpower.py) keeps each issue on the flowpower-archive
+# branch with an index.csv per region. The archive is public, so no key is used.
+
+FLOWPOWER_ARCHIVE_URL = os.environ.get(
+    "BURRIER_FLOWPOWER_ARCHIVE_URL",
+    "https://raw.githubusercontent.com/bwyLLAP/PESCO_Beta/flowpower-archive/flowpower",
+).rstrip("/")
+ARCHIVE_INDEX_COLUMNS = ["file", "issued_at", "start", "end", "rows"]
+
+
+def read_forecast_csv(source, region: str, issued_at: pd.Timestamp | None) -> FlowPowerForecast:
+    frame = pd.read_csv(source)
+    frame["DateTime"] = pd.to_datetime(frame["DateTime"], utc=True).dt.tz_convert(ZONE)
+    frame["Price"] = pd.to_numeric(frame["Price"], errors="raise")
+    return FlowPowerForecast(frame=frame[["DateTime", "Price"]], issued_at=issued_at, region=region)
+
+
+def issued_at_from_name(name: str) -> pd.Timestamp:
+    """flowpower_NSW_20261221_0531.csv -> 2026-12-21 05:31 Sydney."""
+    stamp = "_".join(Path(name).stem.split("_")[-2:])
+    return pd.Timestamp(pd.to_datetime(stamp, format="%Y%m%d_%H%M")).tz_localize(ZONE)
+
+
+def write_archive_index(folder: Path) -> Path:
+    """Rebuild index.csv from the issue files in one region folder."""
+    rows = []
+    for path in sorted(folder.glob("flowpower_*.csv")):
+        frame = read_forecast_csv(path, region="", issued_at=None).frame
+        rows.append({
+            "file": path.name, "issued_at": issued_at_from_name(path.name).isoformat(),
+            "start": frame["DateTime"].min().isoformat(), "end": frame["DateTime"].max().isoformat(),
+            "rows": len(frame),
+        })
+    index = folder / "index.csv"
+    pd.DataFrame(rows, columns=ARCHIVE_INDEX_COLUMNS).to_csv(index, index=False)
+    return index
+
+
+class FlowPowerArchive:
+    """Read archived Flow Power week-ahead issues."""
+
+    def __init__(self, base_url: str | None = None, session=None, timeout_seconds: float = 30):
+        self.base_url = (base_url or FLOWPOWER_ARCHIVE_URL).rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self._session = session
+
+    def _get(self, url: str) -> str:
+        if self.base_url.startswith(("http://", "https://")):
+            import requests
+
+            session = self._session or requests.Session()
+            response = session.get(url, timeout=self.timeout_seconds)
+            response.raise_for_status()
+            return response.text
+        return Path(url).read_text(encoding="utf-8")
+
+    def issues(self, region: str = "NSW") -> pd.DataFrame:
+        import io
+
+        text = self._get(f"{self.base_url}/{region}/index.csv")
+        index = pd.read_csv(io.StringIO(text))
+        for column in ("issued_at", "start", "end"):
+            index[column] = pd.to_datetime(index[column], utc=True).dt.tz_convert(ZONE)
+        return index.sort_values("issued_at").reset_index(drop=True)
+
+    def load(self, file: str, region: str = "NSW") -> FlowPowerForecast:
+        import io
+
+        text = self._get(f"{self.base_url}/{region}/{file}")
+        return read_forecast_csv(io.StringIO(text), region=region, issued_at=issued_at_from_name(file))
+
+    def week_issue(self, monday, region: str = "NSW") -> FlowPowerForecast:
+        """The issue current at the start of a week: earliest Monday issue, else latest Sunday one.
+
+        Only issues whose intervals cover the whole Monday-to-Sunday week qualify.
+        """
+        week_start = pd.Timestamp(monday).tz_localize(ZONE)
+        week_end = week_start + pd.Timedelta(days=7) - pd.Timedelta(minutes=30)
+        index = self.issues(region)
+        covering = index[(index["start"] <= week_start) & (index["end"] >= week_end)]
+        issued_day = covering["issued_at"].dt.date
+        monday_issues = covering[issued_day == week_start.date()]
+        sunday_issues = covering[issued_day == (week_start - pd.Timedelta(days=1)).date()]
+        if len(monday_issues):
+            chosen = monday_issues.iloc[0]
+        elif len(sunday_issues):
+            chosen = sunday_issues.iloc[-1]
+        else:
+            raise FlowPowerForecastError(
+                f"No archived Flow Power forecast covers the week of {week_start:%d %b %Y}."
+            )
+        return self.load(chosen["file"], region)

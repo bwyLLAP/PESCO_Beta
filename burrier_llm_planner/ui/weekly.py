@@ -34,7 +34,7 @@ from burrier_llm_planner.services.weekly_actuals import (
 )
 from burrier_llm_planner.services.weekly_comparison import (
     DEFAULT_WEEKLY_TARGET_ML, FIXED_DAILY_RUN_HOURS, FixedPumpingComparison, FrozenSchedule, PumpingEstimate,
-    build_original_schedule, compare_fixed_pumping, completed_actual_prices, load_frozen_schedule,
+    build_original_schedule, build_original_schedule_from_prices, compare_fixed_pumping, completed_actual_prices, load_frozen_schedule,
     save_frozen_schedule, schedule_runs_for_day, states_for_runs,
 )
 from burrier_llm_planner.services.weekly_compensation import (
@@ -45,7 +45,7 @@ from burrier_llm_planner.services.weekly_compensation import (
     prepare_compensation,
 )
 from burrier_llm_planner.services.weekly_planning import (
-    containing_monday, fingerprint, read_snapshot, select_week, snapshot_csv,
+    containing_monday, fingerprint, read_snapshot, select_local_week, select_week, snapshot_csv,
 )
 
 
@@ -828,13 +828,35 @@ def _render_fixed_pumping_comparison(
     st.markdown("".join(cards), unsafe_allow_html=True)
 
 
+LAST_WEEK_MODE = "Flexible"
+
+
+def _flexible(pump_settings: dict) -> dict:
+    """Last week is always rebuilt in Flexible mode: no daily minimum run."""
+    return {**pump_settings, "minimum_daily_run_hours": 0.0}
+
+
+def _last_week_target(pump_settings: dict) -> float:
+    return FIXED_DAILY_RUN_HOURS * 7 * 3600 * pump_settings["flow_lps"] / 1_000_000
+
+
 @st.cache_data(show_spinner=False, max_entries=16)
 def _rebuild_last_week_schedule(
     monday: date, forecast: PD7DayPriceWindow, pump_settings: dict,
 ) -> FrozenSchedule:
-    target_ml = FIXED_DAILY_RUN_HOURS * 7 * 3600 * pump_settings["flow_lps"] / 1_000_000
     return build_original_schedule(
-        monday=monday, forecast=forecast, target_ml=target_ml, pump_settings=pump_settings,
+        monday=monday, forecast=forecast, target_ml=_last_week_target(pump_settings),
+        pump_settings=pump_settings,
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _rebuild_last_week_from_flowpower(
+    monday: date, frame: pd.DataFrame, issued_at: pd.Timestamp, source_name: str, pump_settings: dict,
+) -> FrozenSchedule:
+    return build_original_schedule_from_prices(
+        monday=monday, frame=select_local_week(frame, monday), issued_at=issued_at,
+        source_name=source_name, target_ml=_last_week_target(pump_settings), pump_settings=pump_settings,
     )
 
 
@@ -848,30 +870,57 @@ def _render_last_week_comparison(
     if cutoff < end:
         st.markdown(f"**{label}** · Week still in progress")
         return
-    forecast = getattr(price_window, "previous_forecast", None)
-    if forecast is None:
+    if price_window is None:
         st.markdown(f"**{label}** · Unavailable")
-        st.caption("Load live prices to retrieve last week's original AEMO forecast." if price_window is None
-                   else "Last week's original AEMO forecast is unavailable. Try reloading live prices.")
+        st.caption("Load live prices to retrieve last week's original forecast.")
+        return
+    settings = _flexible(pump_settings)
+    flowpower = getattr(price_window, "previous_flowpower", None)
+    aemo = getattr(price_window, "previous_forecast", None)
+    original, note, problems = None, "", []
+    if flowpower is not None:
+        try:
+            original = _rebuild_last_week_from_flowpower(
+                previous_monday, flowpower.frame, flowpower.issued_at, flowpower.source_name, settings,
+            )
+            note = f"Rebuilt from the Flow Power week-ahead forecast issued {original.issued_at:%a %d %b %H:%M} Sydney."
+        except (RuntimeError, ValueError) as exc:
+            LOGGER.warning("Last week's Flow Power rebuild failed: %s", exc)
+            problems.append(f"Flow Power forecast: {exc}")
+    if original is None and aemo is not None:
+        try:
+            original = _rebuild_last_week_schedule(previous_monday, aemo, settings)
+            note = (
+                f"Rebuilt from the AEMO forecast issued {original.issued_at:%a %d %b %H:%M} Sydney"
+                + (" because last week's Flow Power forecast was not archived." if flowpower is None else ".")
+            )
+        except (RuntimeError, ValueError) as exc:
+            LOGGER.warning("Last week's AEMO rebuild failed: %s", exc)
+            problems.append(f"AEMO forecast: {exc}")
+    if original is None:
+        st.markdown(f"**{label}** · Unavailable")
+        st.caption(
+            "Last week's original forecast is unavailable from the Flow Power archive and AEMO. "
+            + " ".join(problems)
+        )
         return
     actuals = price_window.previous_actual_frame
     if actuals is None:
         actuals = pd.DataFrame(columns=["DateTime", "Price"])
     try:
-        original = _rebuild_last_week_schedule(previous_monday, forecast, pump_settings)
         comparison = compare_fixed_pumping(
             monday=previous_monday, display_frame=actuals, original=original, end_at=end,
-            flow_lps=pump_settings["flow_lps"], power_kw=pump_settings["max_power_kw"],
+            flow_lps=settings["flow_lps"], power_kw=settings["max_power_kw"],
         )
     except (RuntimeError, ValueError) as exc:
         LOGGER.warning("Last week's comparison unavailable: %s", exc)
         st.markdown(f"**{label}** · Unavailable")
-        st.caption(f"Could not rebuild last week's schedule with these pump settings. {exc}")
+        st.caption(f"Could not compare last week's schedule with fixed pumping. {exc}")
         return
     _render_cost_saving(label, previous_monday, comparison, end)
     st.caption(
-        f"Rebuilt from the AEMO forecast issued {original.issued_at:%a %d %b %H:%M} Sydney. "
-        f"Both plans target {original.weekly_target_ml:.2f} ML. The App plan uses the current pump settings."
+        f"{note} Both plans target {original.weekly_target_ml:.2f} ML. The App plan uses "
+        f"{LAST_WEEK_MODE} mode (no daily minimum) and the current pump settings."
     )
     _render_fixed_pumping_comparison(comparison, cutoff, today)
 

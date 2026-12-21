@@ -19,7 +19,9 @@ import pandas as pd
 from requests import RequestException
 
 from .aemo_price import NEMWEB_PREDISPATCH_URL, parse_predispatch_zip
-from .flowpower_week_ahead import FLOWPOWER_SOURCE, FlowPowerForecastService
+from .flowpower_week_ahead import (
+    FLOWPOWER_SOURCE, FlowPowerArchive, FlowPowerForecast, FlowPowerForecastService,
+)
 from .kwatch_prices import KWatchPriceError, KWatchPriceService
 from .pd7day_price import PD7DayPriceService, PD7DayPriceWindow
 from .weekly_planning import cap_weekly_prices
@@ -59,6 +61,7 @@ class RollingPriceWindow:
     previous_actual_frame: pd.DataFrame | None = None
     previous_forecast: PD7DayPriceWindow | None = None
     original_forecast: PD7DayPriceWindow | None = None
+    previous_flowpower: FlowPowerForecast | None = None
 
 
 def calendar_week_prices(
@@ -643,8 +646,14 @@ class RollingAEMOPriceService:
             except Exception as exc:
                 LOGGER.info("Last week's AEMO forecast is unavailable: %s", exc)
                 previous_forecast = None
+            try:
+                previous_flowpower = FlowPowerArchive().week_issue(previous_monday)
+            except Exception as exc:
+                LOGGER.info("Last week's Flow Power forecast is not archived: %s", exc)
+                previous_flowpower = None
             return replace(
                 window, source_names=tuple(source_names), previous_forecast=previous_forecast,
+                previous_flowpower=previous_flowpower,
                 original_forecast=monday_window,
             )
         except RollingPriceError:
