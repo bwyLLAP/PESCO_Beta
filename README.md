@@ -14,7 +14,7 @@ Because the application has no live SCADA connection, the operator records compl
 
 After an override, **Days available for catch-up** controls which future dates may change. Checkbox changes are draft selections and do not change the displayed plan until **Reoptimise selected dates** is pressed. The resulting change report compares the updated schedule with the plan that was visible immediately before the update. A shortfall adds future pumping and excess completed pumping removes future pumping where the selected dates and constraints allow it.
 
-The optimiser uses half-hour intervals. Pump settings include flow, pumping and standby power, minimum continuous run time and minimum continuous stop time. **Balanced** mode applies a minimum daily run; **Flexible** mode removes that daily minimum. Weekday 16:00–20:00 intervals are blocked for future pumping. Prices are capped to −100 through 200 AUD/MWh. All operating times use Australia/Sydney.
+The optimiser uses half-hour intervals. Pump settings include flow, pumping and standby power, minimum continuous run time and minimum continuous stop time. **Balanced** mode applies a minimum daily run; **Flexible** mode (the default) removes that daily minimum. Weekday 16:00–20:00 intervals are blocked for future pumping. Prices are capped to −100 through 200 AUD/MWh. All operating times use Australia/Sydney.
 
 Daily window comparison shows the app schedule alongside fixed pumping from 07:00 to 15:30 Sydney time, delivering 32.13 ML per day at the default flow. Week-to-date savings use actual electricity prices for completed half-hours in the selected week. The schedule CSV lists completed overrides and future planned runs in time order.
 

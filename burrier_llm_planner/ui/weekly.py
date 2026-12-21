@@ -951,7 +951,7 @@ def render_weekly_workspace():
         )
         with st.expander("Operating limits and equipment"):
             planning_mode = st.radio(
-                "Planning mode", options=("Balanced", "Flexible"), horizontal=True,
+                "Planning mode", options=("Balanced", "Flexible"), index=1, horizontal=True,
                 key="weekly_planning_mode",
                 help=(
                     "Balanced keeps the entered minimum run time on each day. Flexible allows the optimiser "
@@ -1021,7 +1021,8 @@ def render_weekly_workspace():
         }
         st.caption(
             f"{planning_mode} · run ≥ {min_run:g} h · stop ≥ {min_stop:g} h · "
-            f"daily minimum {min_daily:g} h · weekdays 16:00–20:00 blocked."
+            + (f"daily minimum {min_daily:g} h · " if planning_mode == "Balanced" else "no daily minimum · ")
+            + "weekdays 16:00–20:00 blocked."
         )
 
     actuals_token = (monday, WEEKLY_ACTUALS_POLICY_VERSION)
