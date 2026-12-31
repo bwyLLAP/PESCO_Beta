@@ -62,6 +62,7 @@ class RollingPriceWindow:
     previous_forecast: PD7DayPriceWindow | None = None
     original_forecast: PD7DayPriceWindow | None = None
     previous_flowpower: FlowPowerForecast | None = None
+    original_flowpower: FlowPowerForecast | None = None
 
 
 def calendar_week_prices(
@@ -305,6 +306,17 @@ def _dispatch_half_hours(five_minute: pd.DataFrame) -> pd.DataFrame:
     grouped = frame.groupby("DateTime")["Price"].agg(["mean", "count"])
     grouped = grouped[grouped["count"] == 6]
     return grouped.reset_index().rename(columns={"mean": "Price"}).loc[:, ["DateTime", "Price"]]
+
+
+def _week_flowpower(monday: date, live: FlowPowerForecast | None) -> FlowPowerForecast | None:
+    """The Flow Power issue for a week's Original plan: archived, else today's if it is Monday."""
+    try:
+        return FlowPowerArchive().week_issue(monday)
+    except Exception as exc:
+        LOGGER.info("The Flow Power forecast for %s is not archived: %s", monday, exc)
+    if live is not None and live.issued_at is not None and live.issued_at.date() == monday:
+        return live
+    return None
 
 
 class RollingAEMOPriceService:
@@ -593,6 +605,7 @@ class RollingAEMOPriceService:
                 pd7 = None
                 seven_day = pd.DataFrame(columns=["DateTime", "Price"])
             week_ahead = None
+            flowpower = None
             if use_flowpower_week_ahead:
                 try:
                     flowpower = FlowPowerForecastService(
@@ -601,7 +614,7 @@ class RollingAEMOPriceService:
                 except Exception as exc:
                     raise RollingPriceError(
                         f"Flow Power week-ahead forecast is unavailable. {exc} "
-                        "Use AEMO data or a saved snapshot instead."
+                        "Use the AEMO backup or a saved snapshot instead."
                     ) from exc
                 week_ahead = flowpower.frame
                 source_names.append(flowpower.source_name)
@@ -654,6 +667,7 @@ class RollingAEMOPriceService:
             return replace(
                 window, source_names=tuple(source_names), previous_forecast=previous_forecast,
                 previous_flowpower=previous_flowpower,
+                original_flowpower=_week_flowpower(pd.Timestamp(display_monday).date(), flowpower),
                 original_forecast=monday_window,
             )
         except RollingPriceError:
